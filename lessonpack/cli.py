@@ -60,7 +60,18 @@ def main(argv=None) -> int:
     d = sub.add_parser("demo", help="run three isolated sites end to end")
     d.add_argument("--workdir", default=None)
     d.add_argument("--sites", type=int, default=3)
+    g = sub.add_parser("grade-demo",
+                       help="run the blind external-grading workflow")
+    g.add_argument("--workdir", default=None)
+    g.add_argument("--fresh", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd == "grade-demo":
+        from . import review_cli
+        workdir = args.workdir or tempfile.mkdtemp(
+            prefix="lessonpack-grading-demo-")
+        print(json.dumps(review_cli.demo(workdir, args.fresh),
+                         ensure_ascii=False, indent=2, default=str))
+        return 0
     workdir = args.workdir or tempfile.mkdtemp(prefix="lessonpack-demo-")
     print(json.dumps(demo(workdir, args.sites), ensure_ascii=False, indent=2))
     return 0

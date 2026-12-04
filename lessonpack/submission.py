@@ -79,6 +79,12 @@ class SubmissionJournal:
     def durable_refs(self, package_id: str) -> set[str]:
         return {ref for (pkg, ref) in self._records if pkg == package_id}
 
+    def has(self, package_id: str, student_ref: str) -> bool:
+        return (package_id, student_ref) in self._records
+
+    def record_for(self, package_id: str, student_ref: str) -> dict | None:
+        return self._records.get((package_id, student_ref))
+
     def count(self, package_id: str) -> int:
         return len(self.durable_refs(package_id))
 

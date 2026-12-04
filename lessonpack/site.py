@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from .canonical import digest_obj
 from .model import (
     ConflictError, EncryptionKey, SecurityViolation, SigningKey,
-    atomic_write_json, now_ms, read_json,
+    atomic_write_bytes, atomic_write_json, now_ms, read_bytes, read_json,
 )
 from .issuance import IssuanceLedger
 from .roster import Roster, RosterVersion
@@ -201,10 +201,35 @@ class TeachingSite:
             raise ConflictError(
                 f"student {student_ref} is inactive (replaced); paper refused")
         rec = j.submit(package_id, student.student_ref, paper_bytes)
+        # Keep the paper bytes beside the journal so a sealed paper can later
+        # be handed to a remote grader without the student identity.
+        self._save_paper(package_id, student.student_ref, paper_bytes)
         r.protect_submitted(student.student_ref)
         return {"student_ref": student.student_ref,
                 "paper_commitment": rec["paper_commitment"],
                 "count": j.count(package_id)}
+
+    def _paper_path(self, package_id: str, student_ref: str) -> str:
+        tag = digest_obj({"package_id": package_id,
+                          "student_ref": student_ref})[:32]
+        return os.path.join(self.root, "papers", package_id, tag + ".paper")
+
+    def _save_paper(self, package_id: str, student_ref: str,
+                    paper_bytes: bytes) -> None:
+        path = self._paper_path(package_id, student_ref)
+        atomic_write_bytes(path, paper_bytes, mode=0o600)
+
+    def read_paper(self, package_id: str, student_ref: str) -> bytes:
+        """Read a durably recorded paper for a student in this package."""
+        _, j = self._require_roster()
+        rec = j.record_for(package_id, student_ref)
+        if rec is None:
+            raise ConflictError(
+                f"no durable submission for {student_ref} in {package_id}")
+        path = self._paper_path(package_id, student_ref)
+        if not os.path.exists(path):
+            raise ConflictError("paper bytes missing from the site disk")
+        return read_bytes(path)
 
     def count_report(self, package_id: str) -> dict:
         """Identity-free count report (safe to send to peers)."""

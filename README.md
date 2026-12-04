@@ -16,8 +16,15 @@
 │   ├── site.py           # 教学点本地盘、网络记录器、答案节点、主校
 │   ├── release.py        # 开封编排与本地答案缓存
 │   ├── distribution.py   # 端到端封装（PackageSpec / prepare / collect_and_open）
+│   ├── mailbox.py        # 断连可累积的本地消息箱（每端独立持久目录）
+│   ├── review_common.py  # 盲阅消息域、教师可见字段白名单
+│   ├── review_source.py  # 来源点：送阅、领取归档分
+│   ├── review_office.py  # 教务：批次、指派、容量、转派、正式评分
+│   ├── review_teacher.py # 外站教师：本地留痕登记、断连续传
+│   ├── review_session.py # 三端编排（可用独立进程替换）
+│   ├── review_cli.py     # 阅卷流程可复跑入口
 │   └── cli.py            # 演示入口
-└── tests/                # 51 个 unittest 用例（support.py 提供三站点夹具）
+└── tests/                # 76 个 unittest 用例（support.py 提供三站点夹具）
 ```
 
 ## 运行
@@ -26,6 +33,13 @@
 # 演示：三个互相隔离的教学点，各自封卷、各自收卷、各自开封
 python3 -m lessonpack.cli demo                 # 临时目录
 python3 -m lessonpack.cli demo --workdir /tmp/demo
+
+# 盲阅：来源点送阅、教务按批指派、外站教师评分、来源点领回分数
+python3 -m lessonpack.review_cli demo --workdir /tmp/grading --fresh
+python3 -m lessonpack.review_cli demo --workdir /tmp/grading   # 重启后复跑
+python3 -m lessonpack.review_cli status --workdir /tmp/grading
+# 也可以从主 CLI 进入
+python3 -m lessonpack.cli grade-demo --workdir /tmp/grading --fresh
 
 # 测试（从 /workspace 运行）
 python3 -m unittest discover -s tests -t tests
@@ -90,12 +104,43 @@ share secret 以 **k-of-n（默认 2-of-3）** 拆分到与主校隔离的答案
 * `recovered`（已复原）
 * `can_refetch=True`（本地答案缓存仍可取，`reread_answer()` 断网可用）
 
-### 8. 同名课程防串包
+### 8. 封卷后的外站盲阅
+来源点在**已交齐**（`all-collected-event` 可签发）的印发包上，逐生把
+`student_ref`、卷面字节与持久交卷记录里的 `paper_commitment` 送给教务。
+教务重新哈希并核对这次送阅与该生持久交卷完全一致，且只接受
+`synthetic`（已脱敏）的合成卷面；随后**不再保存学号姓名**，只留盲阅代号。
+同一份卷面字节若来自不同交卷记录（同包不同生、或不同包），各自得到
+独立代号、独立阅卷、独立归档，互不合并。
+
+* 教务按批设定一个整数满分与每位外站教师的负责卷数上限；逐卷指派。
+* 发给教师的信封只含**盲阅代号、卷面字节、满分**；
+  `review_common.check_teacher_privacy` 会拒绝任何含原站、学号、原交卷
+  记录或答案的字段，教师端也没有可读出这些信息的入口。
+* 教师端登记评分**以本端持久落盘为准**：fsync 完成后即成功，回传可晚到。
+  区间为 `[0, 满分]` 的整数；同一 `msg_id` 重送为幂等，不重复记分。
+* 每份卷只采用一份正式评分；后续评分请求不能改写已归档结果。
+* 容量 = 未完成指派（含为替补预留的占位）+ 已正式评分的卷；退出且未
+  评分的任务释放名额。所有操作按签名后的 `msg_id` 幂等，重送不重复占容量。
+
+**转派**：旧教师失联时，教务可换人，并为替补预留一个名额；旧指派在
+停止确认前仍接受本端登记。若旧教师在停止前已持久登记（以教师端记录的
+`seq` 为准），回传到达即采用旧分并释放替补名额，替补不再开始。只有
+旧指派停止**已确认**且无正式评分时，替补才真正拿到卷面并开始。停止后
+迟到的评分请求一律拒绝。消息迟到、重复或乱序时，教务按**持久事实**而
+非到达顺序办结。
+
+教务可查每份卷仍是 `pending_review` / `transfer_pending` / `archived`。
+来源点用自己的 `package_id + student_ref` 领取归档分；回执绑定同一盲阅
+代号与 `paper_commitment`，不会串到别的学生。来源点、教务、评阅端各用
+独立持久目录，`Mailbox` 负责断连排队与乱序/重复投递；进程重启后从各自
+日志续跑未结工作。
+
+### 9. 同名课程防串包
 包身份 = `site_id + 课程名 + 课程代码 + 学期 + exam_uuid`，
 `package_id = LP-<H(identity)>`。清单、分片信封、开封令牌全部校验
 `identity` 与 `package_id`；别站的同名“数学”包无法解开本站材料。
 
-## 测试覆盖（51 例）
+## 测试覆盖（76 例）
 
 | 文件 | 覆盖 |
 |---|---|
@@ -106,6 +151,7 @@ share secret 以 **k-of-n（默认 2-of-3）** 拆分到与主校隔离的答案
 | `test_binding_and_status.py` | 同名课程串包拒绝、分片包绑定、三站点隔离、状态机、线上无明文 |
 | `test_restart.py` | 名单/编号/公开包/答案缓存重启存活、损坏日志拒绝 |
 | `test_adversarial.py` | 伪造事件、教师自签、令牌挪用、旧名单重放、篡改分片 |
+| `test_grading.py` | 送阅核对、教师不见身份、容量/替补、唯一正式分、转派与乱序去重、重启续跑、相同卷面分别阅档 |
 
 ## 安全边界说明
 
