@@ -1,7 +1,8 @@
 # LessonPack — 三个乡村教学点的离线教案包分发
 
 一个**纯标准库**可运行的协议实现与模拟器：首次印发编号、两个公开授权章节、
-合成答案的分片封存、交卷屏障后的阈值恢复、异步名单调整，以及课堂状态查询。
+合成答案的分片封存、交卷屏障后的阈值恢复、异步名单调整、课堂状态查询，
+以及教学点共享实验器材的借用、跨点调拨与主校离线对账。
 
 ```
 /workspace
@@ -29,8 +30,14 @@
 │   ├── makeup_centre.py  # 考点：凭证核验、场次期间实际到场登记（断连先落盘）
 │   ├── makeup_session.py # 补考三端编排（独立持久目录 + 邮箱）
 │   ├── makeup_cli.py     # 补考复跑入口与本地 HTTP 服务
+│   ├── equipment_common.py  # 器材消息域、确定性单号、交接链校验
+│   ├── equipment_site.py    # 教学点：在库/借出/在途、借还、出库与到货入库
+│   ├── equipment_office.py  # 主校：唯一编号登记、迟到/乱序记录对账
+│   ├── equipment_session.py # 器材三端编排（独立持久目录 + 邮箱）
+│   ├── equipment_cli.py  # 器材复跑入口与本地 HTTP 服务
 │   └── cli.py            # 演示入口
-└── tests/                # 111 个 unittest 用例（support.py 提供三站点夹具）
+└── tests/                # 142 个 unittest 用例（support.py / makeup_support.py /
+                          #   equipment_support.py 提供三站点夹具）
 ```
 
 ## 运行
@@ -54,6 +61,14 @@ python3 -m lessonpack.makeup_cli status --workdir /tmp/makeup
 python3 -m lessonpack.makeup_cli serve --workdir /tmp/makeup --port 8120
 # 也可以从主 CLI 进入
 python3 -m lessonpack.cli makeup-demo --workdir /tmp/makeup --fresh
+
+# 器材借用与跨点调拨：借还、出库、到货入库、离线收发、迟到/乱序对账、重启
+python3 -m lessonpack.equipment_cli demo --workdir /tmp/equipment --fresh
+python3 -m lessonpack.equipment_cli demo --workdir /tmp/equipment   # 重启复跑
+python3 -m lessonpack.equipment_cli status --workdir /tmp/equipment
+python3 -m lessonpack.equipment_cli serve --workdir /tmp/equipment --port 8130
+# 也可以从主 CLI 进入
+python3 -m lessonpack.cli equipment-demo --workdir /tmp/equipment --fresh
 
 # 测试（从 /workspace 运行）
 python3 -m unittest discover -s tests -t tests
@@ -187,7 +202,48 @@ share secret 以 **k-of-n（默认 2-of-3）** 拆分到与主校隔离的答案
   只追加签名日志，重启后可按考生和场次查询当前安排、待安置情况与
   实际签到。原有的印发、盲阅与成绩领取流程不受影响、照常使用。
 
-## 测试覆盖（111 例）
+### 11. 器材借用与跨点调拨（主校离线时仍可办理）
+
+同一批实验器材由几个乡村教学点轮流使用，主校只做登记与事后对账；每个
+教学点各有独立持久目录（`equipment-site.jsonl`），主校有
+`equipment-office.jsonl`，彼此只经 `Mailbox` 交换签名文档。
+
+* **唯一编号与初始保管点**：主校 `MainEquipmentOffice.register_item()` 为
+  每件器材签发一次 `equipment-registration`（编号、初始保管点、标签），
+  任何站点都不能重复登记同一编号或把它改成另一保管点。
+* **借给本站学生**：只有**当前保管点**能对在库器材办理借用；借用按本站
+  在册学生的稳定 `student_ref` 登记（不存姓名），所以主校改名不会丢失
+  未结借用。借出期间既不能再借也不能调拨。归还在**出借点**凭原借用
+  文档办结，别点或重复归还都拒绝。
+* **出库与调拨单**：发出点在确认器材实际离库后生成 `equipment-transfer`
+  文档，绑定器材编号、发出点、指定接收点、`handover_no` 与
+  `prev_ticket`（上一位保管者的单号）。文档签发后该器材即在途，任何站点
+  都不能借出，发出点也不能再次调拨。
+* **到货入库**：指定接收点先核对调拨单（编号、单据号、接收点、交接链），
+  再显式确认**实物到货**（`verify_physical=True`）才把器材纳入本站库存；
+  入库后即可借出或继续调拨，包括调回曾经的保管点。调拨单不能用于别的
+  器材或接收点；同一单据重复送达只返回原收货记录，不再入库。
+* **离线交接链**：每个点都会保存收到的历次交接文档。接收点在**主校离线**
+  时即可凭随器材同来的前置交接文档，把整条链从主校登记一路验到本次
+  调拨单（`verify_lineage`），无须等主校逐跳登记；教学点之间可直接交换
+  签名调拨单（`note_transfer_document`）。
+* **迟到/重复/乱序对账**：主校把各点记录（借出、归还、出库、收货）
+  收进只追加收件箱（按确定单据号去重），再按**可接续的事实**逐条核对：
+  登记 → 紧接的调拨单（且上一跳已凭收货确认到货）→ 该保管期的借出按
+  `borrow_seq` 顺序 → 对应归还。能接续的才记入已核对状态；接不上的
+  显示为**待核对**并给出最后已核对的位置/单据/状态。记录补齐后自动
+  收敛到实际保管点与在库、借出或在途状态；旧记录不能把器材退回过去
+  的状态（交接序号只增、已完结借用不会重开）。
+* **同一编号幂等**：借出、归还、出库、收货都以请求编号落盘；重送返回
+  原办理结果，同一编号改内容拒绝。单点写锁保证同一件在库器材并发借出/
+  调拨只有一个生效；重启后可从各自日志补发已办结记录与调拨单，已交出
+  的保管权不会恢复。
+
+本地入口：`python3 -m lessonpack.equipment_cli serve --workdir ... --port 8130`
+（`GET /overview /pending /borrows /item/<no> /site/<id>/<no>`，
+`POST /register /lend /return /return-borrow /dispatch /receive /resend /link`）。
+
+## 测试覆盖（142 例）
 
 | 文件 | 覆盖 |
 |---|---|
@@ -201,6 +257,8 @@ share secret 以 **k-of-n（默认 2-of-3）** 拆分到与主校隔离的答案
 | `test_grading.py` | 送阅核对、教师不见身份、容量/替补、唯一正式分、转派与乱序去重、重启续跑、相同卷面分别阅档 |
 | `test_makeup_arrangement.py` | 挂科判定、四类报名拒绝、请求编号幂等/改内容拒绝、全有或全无、最多人数与受理序、开始时间/场次号决胜、半开区间不重叠、发布一次性 |
 | `test_makeup_lifecycle.py` | 时钟单向、窗口内签到、一席一签、凭证绑定/作废、停场补排与保留席位、编号不复用、首发布未排上者不补排、断连排队、并发一致、重启恢复 |
+| `test_equipment_lending.py` | 唯一编号/初始保管点、仅保管点借给本站生、在途不得借、归还只在出借点、改名不丢借用、调拨单绑定器材/收发点、无实物确认不入库、旧单不二次入库、调回原保管点、并发借出/调拨唯一生效 |
+| `test_equipment_reconciliation.py` | 离线收货与借出、点拨间直传单、迟到/重复/乱序收敛、不可接续记录显示待核对与最后已核对位置、旧记录不回退、请求编号幂等/改内容拒绝、重启补发与保管权不可恢复 |
 
 ## 安全边界说明
 

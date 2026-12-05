@@ -68,6 +68,10 @@ def main(argv=None) -> int:
                        help="run the make-up examination arrangement workflow")
     m.add_argument("--workdir", default=None)
     m.add_argument("--fresh", action="store_true")
+    e = sub.add_parser("equipment-demo",
+                       help="run the shared-equipment lending/transfer workflow")
+    e.add_argument("--workdir", default=None)
+    e.add_argument("--fresh", action="store_true")
     args = ap.parse_args(argv)
     if args.cmd == "grade-demo":
         from . import review_cli
@@ -81,6 +85,13 @@ def main(argv=None) -> int:
         workdir = args.workdir or tempfile.mkdtemp(
             prefix="lessonpack-makeup-demo-")
         print(json.dumps(makeup_cli.demo(workdir, args.fresh),
+                         ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.cmd == "equipment-demo":
+        from . import equipment_cli
+        workdir = args.workdir or tempfile.mkdtemp(
+            prefix="lessonpack-equipment-demo-")
+        print(json.dumps(equipment_cli.demo(workdir, args.fresh),
                          ensure_ascii=False, indent=2, default=str))
         return 0
     workdir = args.workdir or tempfile.mkdtemp(prefix="lessonpack-demo-")
