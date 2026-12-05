@@ -64,12 +64,23 @@ def main(argv=None) -> int:
                        help="run the blind external-grading workflow")
     g.add_argument("--workdir", default=None)
     g.add_argument("--fresh", action="store_true")
+    m = sub.add_parser("makeup-demo",
+                       help="run the make-up examination arrangement workflow")
+    m.add_argument("--workdir", default=None)
+    m.add_argument("--fresh", action="store_true")
     args = ap.parse_args(argv)
     if args.cmd == "grade-demo":
         from . import review_cli
         workdir = args.workdir or tempfile.mkdtemp(
             prefix="lessonpack-grading-demo-")
         print(json.dumps(review_cli.demo(workdir, args.fresh),
+                         ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.cmd == "makeup-demo":
+        from . import makeup_cli
+        workdir = args.workdir or tempfile.mkdtemp(
+            prefix="lessonpack-makeup-demo-")
+        print(json.dumps(makeup_cli.demo(workdir, args.fresh),
                          ensure_ascii=False, indent=2, default=str))
         return 0
     workdir = args.workdir or tempfile.mkdtemp(prefix="lessonpack-demo-")
